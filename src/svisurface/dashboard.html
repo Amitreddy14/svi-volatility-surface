@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S&amp;P 500 volatility surface: SVI, Heston and Bates</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f6f4; --surface: #ffffff; --ink: #191919; --muted: #666666; --rule: #e2e2de;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --neg: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --ink: #efefef; --muted: #9c9c9c; --rule: #333333;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --neg: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 56px; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 0 0 4px; }
+h3 { font-size: .95rem; margin: 16px 0 6px; }
+p { margin: 0 0 12px; max-width: 72ch; }
+a { color: inherit; }
+.muted { color: var(--muted); font-size: .9rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; }
+label { font-size: .9rem; color: var(--muted); }
+select { font: inherit; color: var(--ink); background: var(--surface); margin-left: 6px;
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; max-width: 100%; }
+section { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 20px; margin: 16px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .9rem; margin: 8px 0; align-items: center; }
+.key { display: inline-block; width: 18px; height: 0; border-top: 2px solid; margin-right: 6px;
+  vertical-align: middle; }
+.ramp { display: inline-block; width: 160px; height: 10px; border: 1px solid var(--rule); margin: 0 6px;
+  vertical-align: middle; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { font-weight: 600; color: var(--muted); vertical-align: bottom; white-space: normal; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+.plot { position: relative; }
+svg { display: block; width: 100%; }
+.chart { height: 300px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; }
+svg:focus-visible, select:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+summary { cursor: pointer; font-size: .9rem; color: var(--muted); margin-top: 12px; }
+#tip { position: absolute; z-index: 2; pointer-events: none; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 10px; font-size: .85rem; white-space: nowrap; }
+.key.dash { border-top-style: dashed; } .key.dot { border-top-style: dotted; }
+#sheet { width: 100%; height: 460px; display: block; cursor: grab; touch-action: pan-y; }
+@media (max-width: 720px) { #sheet { height: 320px; } td:first-child { white-space: normal; } }
+#sheet:active { cursor: grabbing; }
+#sheet:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+input[type=range] { width: min(420px, 60vw); vertical-align: middle; margin: 0 8px; accent-color: var(--s1); }
+.controls label.check { color: var(--ink); display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>The S&amp;P 500 volatility surface</h1>
+  <p class="muted" id="intro"></p>
+  <p>Every option price implies a volatility, and that volatility depends on the strike and the expiry. SVI draws
+    one curve through each expiry, here with arbitrage ruled out. Heston and Bates instead try to explain
+    all expiries at once with a single random process.</p>
+
+  <section>
+    <h2>The surface</h2>
+    <p class="muted">Drag to turn it. Strikes are in standard deviations from the forward, so four days and five years fit
+      on one picture.</p>
+    <div class="controls">
+      <label>Model<select id="sheetModel"><option value="svi">SVI, free of arbitrage</option><option value="heston">Heston</option><option value="bates">Bates</option></select></label>
+      <button id="reset" type="button">Reset view</button>
+    </div>
+    <canvas id="sheet" tabindex="0" role="img" aria-label="Implied volatility by strike and time to expiry"></canvas>
+    <div class="legend"><span id="rampLow"></span><i class="ramp" id="ramp" style="margin-left:-10px"></i><span id="rampHigh" style="margin-left:-10px"></span></div>
+  </section>
+
+  <section>
+    <h2 id="smileTitle"></h2>
+    <div class="controls">
+      <label for="expiry">Expiry <input type="range" id="expiry" min="0" step="1"></label>
+      <label>Heston and Bates fitted to<select id="scope"><option value="">every expiry</option><option value="_long">only expiries beyond 3 months</option></select></label>
+    </div>
+    <div class="controls" id="toggles"></div>
+    <svg class="chart" id="smile" tabindex="0" role="img" aria-label="Implied volatility by strike for one expiry"></svg>
+    <p class="muted" style="margin-top:12px" id="smileNote"></p>
+    <details><summary>Show as a table</summary><div class="scroll"><table id="smileTable"></table></div></details>
+  </section>
+
+  <section>
+    <h2>Do the long expiries explain the short-dated skew?</h2>
+    <p id="skewVerdict"></p>
+    <p class="muted">Downside skew: the volatility of a put three standard deviations below the forward, minus the
+      volatility at the forward. Heston and Bates are fitted here only to expiries beyond three months, so everything to the
+      left of that is what they predict.</p>
+    <div class="legend" id="skewLegend"></div>
+    <svg class="chart" id="skew" tabindex="0" role="img" aria-label="Downside skew by days to expiry"></svg>
+    <details><summary>Show as a table</summary><div class="scroll"><table id="skewTable"></table></div></details>
+  </section>
+
+  <section>
+    <h2>How far off is each model?</h2>
+    <p class="muted">Average miss in volatility points. Tighter quotes count for more.</p>
+    <div class="scroll"><table id="scores"></table></div>
+    <p class="muted" style="margin-top:12px" id="scoreNote"></p>
+    <h3>Fitted parameters</h3>
+    <div class="scroll"><table id="params"></table></div>
+    <p class="muted" style="margin-top:12px" id="paramNote"></p>
+  </section>
+
+  <section>
+    <h2>What the arbitrage rules prevent</h2>
+    <p id="arbVerdict"></p>
+    <div class="legend" id="densityLegend"></div>
+    <svg class="chart" id="density" tabindex="0" role="img" aria-label="Density factor by strike, with and without the arbitrage rules"></svg>
+    <p class="muted" style="margin-top:12px" id="densityNote"></p>
+  </section>
+
+  <section>
+    <h2>From raw quotes to clean ones</h2>
+    <div class="scroll"><table id="cleaning"></table></div>
+    <p class="muted" style="margin-top:12px" id="clock"></p>
+  </section>
+
+  <p class="muted">Educational project, not investment advice. Quotes come from Yahoo Finance.
+    <a href="results.json">Download every number as JSON</a>.</p>
+</main>
+<div id="tip" hidden></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const E = D.expiries, X = D.surface, BUCKETS = Object.keys(D.scores.miss.svi);
+const MODELS = { svi: ["SVI", "--s1", ""], heston: ["Heston", "--s2", "dash"], bates: ["Bates", "--s3", "dot"] };
+const DASH = { "": "none", dash: "8 4", dot: "2 4" };
+const scope = () => $("scope").value;
+const key = m => m === "svi" ? m : m + scope();
+const pct = (v, d = 1) => (100 * v).toFixed(d) + "%";
+const pts = v => v === null || v === undefined ? "–" : v.toFixed(2);
+const whole = v => Math.round(v).toLocaleString("en-US");
+const date = s => new Date(s.slice(0, 10) + "T00:00Z").toLocaleDateString("en-GB",
+  { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const life = d => d < 60 ? `${Math.round(d)} days` : d < 700 ? `${Math.round(d / 30.4)} months` : `${(d / 365).toFixed(1)} years`;
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+const svgNode = (parent, name, attrs, text) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return parent.appendChild(e);
+};
+function fill(table, head, rows) {
+  const line = (cells, tag) => { const tr = node("tr"); tr.append(...cells.map(c => node(tag, c))); return tr; };
+  const thead = node("thead"), tbody = node("tbody");
+  thead.append(line(head, "th")); tbody.append(...rows.map(r => line(r, "td")));
+  table.replaceChildren(thead, tbody);
+}
+function tipAt(e, lines) {
+  const tip = $("tip");
+  tip.replaceChildren(...lines.map(l => typeof l === "string" ? node("div", l) : l));
+  tip.hidden = false;
+  const x = e.pageX + 14, room = document.documentElement.clientWidth;
+  tip.style.left = Math.max(4, x + tip.offsetWidth > room ? e.pageX - 14 - tip.offsetWidth : x) + "px";
+  tip.style.top = e.pageY + 14 + "px";
+}
+const hideTip = () => { $("tip").hidden = true; };
+const swatch = (color, style) => { const i = node("i"); i.className = "key " + (style || ""); i.style.borderColor = `var(${color})`; return i; };
+const keyRow = (color, value, label, style) => { const row = node("div"); row.append(swatch(color, style), node("b", value), " " + label); return row; };
+const legend = (box, items) => box.replaceChildren(...items.map(([label, color, style]) => {
+  const s = node("span"); s.append(swatch(color, style), label); return s;
+}));
+const nice = (span, count) => {
+  const raw = span / count, power = 10 ** Math.floor(Math.log10(raw));
+  return power * [1, 2, 5, 10].find(m => m * power >= raw);
+};
+
+// 3D surface ----------------------------------------------------------------------------------
+const dark = matchMedia("(prefers-color-scheme: dark)");
+const HOME = { yaw: -0.65, pitch: 0.5 }, view = { ...HOME };
+let points = [];
+const peak = Math.max(...Object.values(X.vols).flat(2)), base = Math.min(...Object.values(X.vols).flat(2));
+const TOP = Math.ceil(peak * 10) / 10;
+const shade = v => mix(mix(rgb(css("--surface")), rgb(css("--s1")), .15), mix(rgb(css("--s1")), dark.matches ? [255, 255, 255] : [0, 0, 0], .45), (v - base) / (peak - base));
+function sheet() {
+  const canvas = $("sheet"), W = canvas.clientWidth, H = canvas.clientHeight, ratio = devicePixelRatio || 1;
+  canvas.width = W * ratio; canvas.height = H * ratio;
+  const g = canvas.getContext("2d"); g.scale(ratio, ratio);
+  const size = Math.min(W * .5, H * .7), cy = Math.cos(view.yaw), sy = Math.sin(view.yaw), cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+  const project = (x, y, z) => { // each coordinate runs from -0.5 to 0.5
+    const a = x * cy - y * sy, b = x * sy + y * cy, c = z * .75;
+    return [W / 2 + a * size, H * .47 - (c * cp + b * sp) * size, b * cp - c * sp];
+  };
+  const V = X.vols[$("sheetModel").value], dev = X.deviations, yrs = X.years;
+  const px = d => (d - dev[0]) / (dev.at(-1) - dev[0]) - .5, span = Math.log(yrs.at(-1) / yrs[0]);
+  const py = t => Math.log(t / yrs[0]) / span - .5, pz = v => v / TOP - .5;
+  const line = (a, b, color) => { g.strokeStyle = color; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); };
+  const rule = css("--rule"), muted = css("--muted"), ink = css("--ink");
+  g.font = "12px system-ui, sans-serif"; g.fillStyle = muted; g.lineWidth = 1;
+  // Walls go behind the surface, labels along the near edges.
+  const backY = cy > 0 ? .5 : -.5, backX = sy > 0 ? .5 : -.5, nearY = -backY, nearX = -backX;
+  const ticksX = [-4, -2, 0, 2], ticksT = [["1 week", 5 / 252], ["1 month", 1 / 12], ["3 months", .25], ["1 year", 1], ["5 years", 4.95]].filter(t => t[1] >= yrs[0] && t[1] <= yrs.at(-1));
+  for (const d of ticksX) { line(project(px(d), nearY, -.5), project(px(d), backY, -.5), rule); line(project(px(d), backY, -.5), project(px(d), backY, .5), rule); }
+  for (const [, t] of ticksT) { line(project(nearX, py(t), -.5), project(backX, py(t), -.5), rule); line(project(backX, py(t), -.5), project(backX, py(t), .5), rule); }
+  const stepZ = TOP > .3 ? .2 : .1;
+  for (let v = 0; v <= TOP + 1e-9; v += stepZ) { line(project(-.5, backY, pz(v)), project(.5, backY, pz(v)), rule); line(project(backX, -.5, pz(v)), project(backX, .5, pz(v)), rule); }
+  points = V.map((row, i) => row.map((v, j) => [...project(px(dev[j]), py(yrs[i]), pz(v)), v, i, j]));
+  const quads = [];
+  for (let i = 0; i + 1 < points.length; i++) for (let j = 0; j + 1 < dev.length; j++) {
+    const q = [points[i][j], points[i][j + 1], points[i + 1][j + 1], points[i + 1][j]];
+    quads.push([q.reduce((s, p) => s + p[2], 0), q, q.reduce((s, p) => s + p[3], 0) / 4]);
+  }
+  quads.sort((a, b) => b[0] - a[0]);
+  for (const [, q, v] of quads) {
+    g.beginPath(); q.forEach((p, n) => n ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath();
+    const color = `rgb(${shade(v)})`; g.fillStyle = color; g.fill();
+    g.strokeStyle = `rgb(${mix(shade(v), rgb(css("--surface")), .35)})`; g.lineWidth = .5; g.stroke();
+  }
+  g.fillStyle = muted; g.textBaseline = "middle"; g.lineWidth = 1;
+  const text = (s, p, color) => { g.fillStyle = color || muted; g.textAlign = p[0] < W / 2 ? "right" : "left"; g.fillText(s, p[0], p[1]); };
+  for (const d of ticksX) text(d ? `${d > 0 ? "+" : "−"}${Math.abs(d)} sd` : "forward", project(px(d), nearY * 1.09, -.54));
+  for (const [s, t] of ticksT) text(s, project(nearX * 1.09, py(t), -.54));
+  const corner = [[nearX, backY], [backX, nearY]].map(([x, y]) => [project(x, y, 0)[0], x, y]).sort((a, b) => a[0] - b[0])[0];
+  for (let v = stepZ; v <= TOP + 1e-9; v += stepZ) { const p = project(corner[1], corner[2], pz(v)); text(pct(v, 0), [p[0] - 8, p[1]]); }
+  const title = project(corner[1], corner[2], .5); text(W > 520 ? "Volatility" : "Vol", [title[0] - 8, title[1] - 20], ink);
+  $("rampLow").textContent = pct(base, 0); $("rampHigh").textContent = pct(peak, 0);
+  $("ramp").style.background = `linear-gradient(90deg, ${[0, .25, .5, .75, 1].map(t => `rgb(${shade(base + t * (peak - base))})`)})`;
+}
+{
+  const canvas = $("sheet"); let from = null, queued = false;
+  const redraw = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; sheet(); }); } };
+  const turn = (dx, dy) => { view.yaw += dx; view.pitch = Math.max(.08, Math.min(1.4, view.pitch + dy)); redraw(); };
+  canvas.addEventListener("pointerdown", e => { from = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); hideTip(); });
+  canvas.addEventListener("pointermove", e => {
+    if (from) { turn((e.clientX - from[0]) * .008, (e.clientY - from[1]) * .006); from = [e.clientX, e.clientY]; return; }
+    const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+    let best = null, far = 144;
+    for (const p of points.flat()) { // of the points under the cursor, the one in front
+      const d = (p[0] - x) ** 2 + (p[1] - y) ** 2;
+      if (d < 144 && (!best || p[2] < best[2] - .05 || (d < far && p[2] < best[2] + .05))) { best = p; far = d; }
+    }
+    if (!best) return hideTip();
+    const d = X.deviations[best[5]];
+    tipAt(e, [`Volatility ${pct(best[3])}`, `${life(X.years[best[4]] * 365)} to expiry`, `${Math.abs(d).toFixed(1)} deviations ${d < 0 ? "below" : "above"} the forward`]);
+  });
+  for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => { from = null; });
+  canvas.addEventListener("pointerleave", hideTip);
+  canvas.addEventListener("keydown", e => {
+    const step = { ArrowLeft: [-.1, 0], ArrowRight: [.1, 0], ArrowUp: [0, -.08], ArrowDown: [0, .08] }[e.key];
+    if (step) { e.preventDefault(); turn(...step); }
+  });
+  $("reset").addEventListener("click", () => { Object.assign(view, HOME); redraw(); });
+}
+
+// Charts --------------------------------------------------------------------------------------
+const views = {};
+function chart(id, { x, y, xs, lines, xticks, yformat, tip, under }) {
+  const svg = $(id), W = svg.clientWidth || 900, H = 300, L = 50, R = 14, T = 10, B = 30;
+  const px = v => L + (v - x[0]) / (x[1] - x[0]) * (W - L - R), py = v => T + (y[1] - v) / (y[1] - y[0]) * (H - T - B);
+  svg.replaceChildren(); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const step = nice(y[1] - y[0], 5);
+  for (let v = Math.ceil(y[0] / step - 1e-9) * step; v <= y[1] + 1e-9; v += step) {
+    svgNode(svg, "line", { x1: L, x2: W - R, y1: py(v), y2: py(v), stroke: Math.abs(v) < 1e-9 && y[0] < 0 ? "var(--muted)" : "var(--rule)" });
+    svgNode(svg, "text", { x: L - 6, y: py(v) + 4, "text-anchor": "end" }, yformat(Math.abs(v) < 1e-9 ? 0 : v));
+  }
+  for (const [v, label] of xticks) svgNode(svg, "text", { x: px(v), y: H - 8, "text-anchor": px(v) < L + 20 ? "start" : px(v) > W - R - 20 ? "end" : "middle" }, label);
+  const clip = id + "Clip";
+  svgNode(svgNode(svg, "clipPath", { id: clip }), "rect", { x: L, y: T, width: W - L - R, height: H - T - B });
+  const plot = svgNode(svg, "g", { "clip-path": `url(#${clip})` });
+  if (under) under(plot, px, py);
+  for (const [values, color, style] of lines) {
+    let d = "", pen = "M";
+    values.forEach((v, i) => { if (v === null) { pen = "M"; return; } d += `${pen}${px(xs[i]).toFixed(1)} ${py(v).toFixed(1)}`; pen = "L"; });
+    svgNode(plot, "path", { d, fill: "none", stroke: `var(${color})`, "stroke-width": 2, "stroke-linejoin": "round", "stroke-dasharray": DASH[style || ""] });
+  }
+  const hair = svgNode(svg, "line", { y1: T, y2: H - B, stroke: "var(--muted)", visibility: "hidden" });
+  views[id] = { svg, xs, px, hair, tip, i: Math.min(views[id] ? views[id].i : xs.length >> 1, xs.length - 1) };
+}
+function show(id, i, e) {
+  const v = views[id]; v.i = i = Math.max(0, Math.min(v.xs.length - 1, i));
+  for (const k of ["x1", "x2"]) v.hair.setAttribute(k, v.px(v.xs[i]));
+  v.hair.setAttribute("visibility", "visible");
+  const b = v.svg.getBoundingClientRect();
+  tipAt(e || { pageX: b.left + scrollX + v.px(v.xs[i]), pageY: b.top + scrollY }, v.tip(i));
+}
+for (const id of ["smile", "skew", "density"]) {
+  const svg = $(id), hide = () => { hideTip(); views[id].hair.setAttribute("visibility", "hidden"); };
+  const move = e => {
+    const v = views[id], x = e.clientX - svg.getBoundingClientRect().left; let best = 0;
+    v.xs.forEach((u, i) => { if (Math.abs(v.px(u) - x) < Math.abs(v.px(v.xs[best]) - x)) best = i; });
+    show(id, best, e);
+  };
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerdown", move);
+  svg.addEventListener("pointerleave", hide); svg.addEventListener("blur", hide);
+  svg.addEventListener("focus", () => { if (svg.matches(":focus-visible")) show(id, views[id].i); });
+  svg.addEventListener("keydown", e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (step) { e.preventDefault(); show(id, views[id].i + step); }
+  });
+}
+const current = () => E[+$("expiry").value];
+const strikes = e => e.k.map(k => e.forward * Math.exp(k));
+function strikeTicks(low, high) {
+  const step = nice(high - low, $("smile").clientWidth > 520 ? 8 : 4), out = [];
+  for (let v = Math.ceil(low / step) * step; v <= high; v += step) out.push([v, whole(v)]);
+  return out;
+}
+function smile() {
+  const e = current(), q = e.quotes, xs = strikes(e), on = Object.keys(MODELS).filter(m => $("on-" + m).checked);
+  $("smileTitle").textContent = `The smile on ${date(e.expiry)}, ${life(e.days)} away`;
+  const all = [...q.bid, ...q.ask, ...on.flatMap(m => e.vols[key(m)])], pad = .03 * (Math.max(...all) - Math.min(...all));
+  const radius = q.strike.length > 150 ? 1.5 : 2.5;
+  chart("smile", {
+    x: [xs[0], xs.at(-1)], y: [Math.min(...all) - pad, Math.max(...all) + pad], xs, xticks: strikeTicks(xs[0], xs.at(-1)), yformat: v => pct(v, 0),
+    under: (g, px, py) => q.strike.forEach((k, i) => {
+      svgNode(g, "line", { x1: px(k), x2: px(k), y1: py(q.ask[i]), y2: py(q.bid[i]), stroke: "var(--muted)", "stroke-width": 1.5 });
+      svgNode(g, "circle", { cx: px(k), cy: py(q.mid[i]), r: radius, fill: "var(--ink)" });
+    }),
+    lines: on.map(m => [e.vols[key(m)], MODELS[m][1], MODELS[m][2]]),
+    tip: i => {
+      let near = 0; q.strike.forEach((k, j) => { if (Math.abs(k - xs[i]) < Math.abs(q.strike[near] - xs[i])) near = j; });
+      return [`Strike ${whole(xs[i])}, ${pct(xs[i] / e.forward, 0)} of the forward`, ...on.map(m => keyRow(MODELS[m][1], pct(e.vols[key(m)][i]), MODELS[m][0], MODELS[m][2])),
+        `Nearest quote, ${whole(q.strike[near])}: ${pct(q.bid[near], 2)} to ${pct(q.ask[near], 2)}`];
+    } });
+  const miss = Object.keys(MODELS).map(m => `${MODELS[m][0]} ${pts(e.miss[key(m)])}`).join(", ");
+  $("smileNote").textContent = `${q.strike.length} quotes from the ${e.root} family; bars run from bid to ask. The forward is ${whole(e.forward)}. ` +
+    `Average miss in volatility points: ${miss}. Left of the forward the quotes are puts, right of it calls.`;
+  const table = $("smileTable");
+  if (table.parentElement.parentElement.open) fill(table, ["Strike", "Bid", "Middle", "Ask", "SVI", "Heston", "Bates"], q.strike.map((k, i) => {
+    const at = m => { const v = e.vols[key(m)], x = Math.log(k / e.forward), f = (x - e.k[0]) / (e.k[1] - e.k[0]), j = Math.min(v.length - 2, Math.max(0, Math.floor(f))); return pct(v[j] + (v[j + 1] - v[j]) * (f - j), 2); };
+    return [whole(k), pct(q.bid[i], 2), pct(q.mid[i], 2), pct(q.ask[i], 2), at("svi"), at("heston"), at("bates")];
+  }));
+}
+function skew() {
+  const S = D.skew, xs = E.map(e => Math.log(e.days)), wide = $("skew").clientWidth > 520;
+  const rows = [["Market", "market", "--ink", ""], ["Heston", "heston_long", "--s2", "dash"], ["Bates", "bates_long", "--s3", "dot"]];
+  legend($("skewLegend"), rows.map(([l, , c, s]) => [l, c, s]));
+  const all = rows.flatMap(r => S[r[1]]).filter(v => v !== null);
+  chart("skew", { x: [xs[0], xs.at(-1)], y: [0, Math.max(...all) * 1.05], xs, yformat: v => v.toFixed(0),
+    xticks: [[7, "1 week"], [30, "1 month"], [91, "3 months"], [365, "1 year"], [1095, "3 years"]].filter((_, i) => wide || i % 2 === 0)
+      .map(([d, l]) => [Math.log(d), l]).filter(t => t[0] >= xs[0] && t[0] <= xs.at(-1)),
+    lines: rows.map(([, k, c, s]) => [S[k], c, s]),
+    tip: i => [`${date(E[i].expiry)}, ${life(E[i].days)}`, ...rows.map(([l, k, c, s]) => keyRow(c, pts(S[k][i]), l, s))] });
+  const near = E.map((e, i) => i).filter(i => E[i].days < D.short_days && S.market[i] !== null);
+  const mean = k => near.reduce((t, i) => t + S[k][i], 0) / near.length, M = D.models;
+  if (near.length) {
+    const m = mean("market"), h = mean("heston_long"), b = mean("bates_long"), says = v => v < m ? "too flat" : "too steep";
+    $("skewVerdict").textContent = `For expiries under two weeks the market's downside skew averages ${pts(m)} volatility points. Heston predicts ${pts(h)}, ${says(h)}. ` +
+      `Bates predicts ${pts(b)}, ${says(b)} but ${Math.abs(b - m) < Math.abs(h - m) ? "closer, because jumps can move the price far in a few days" : "no closer: today the jumps do not help here"}. ` +
+      `Heston can be pushed to a steeper short end by fitting every expiry at once, but that takes a volatility of variance of ${M.heston.xi.toFixed(2)} instead of ${M.heston_long.xi.toFixed(2)}, ` +
+      `and its miss beyond a year goes from ${pts(D.scores.miss.heston_long["over 1 year"])} to ${pts(D.scores.miss.heston["over 1 year"])} points.`;
+  }
+  const names = [["Market", "market"], ["SVI", "svi"], ["Heston", "heston"], ["Bates", "bates"], ["Heston, beyond 3 months", "heston_long"], ["Bates, beyond 3 months", "bates_long"]];
+  fill($("skewTable"), ["Expiry", ...names.map(n => n[0])], E.map((e, i) => [date(e.expiry), ...names.map(n => pts(S[n[1]][i]))]));
+}
+function scoreTables() {
+  const s = D.scores, head = ["Time to expiry", ...BUCKETS];
+  const row = (label, values) => [label, ...BUCKETS.map(b => pts(values[b]))];
+  fill($("scores"), head, [row("SVI, free of arbitrage", s.miss.svi), row("SVI without the arbitrage rules", s.miss.free), row("Heston", s.miss.heston), row("Bates", s.miss.bates),
+    row("Heston, fitted beyond 3 months", s.miss.heston_long), row("Bates, fitted beyond 3 months", s.miss.bates_long),
+    row("SVI on strikes it had not seen", s.unseen.svi), row("Heston on strikes it had not seen", s.unseen.heston), row("Bates on strikes it had not seen", s.unseen.bates)]);
+  $("scoreNote").textContent = `This is not a fair race on size: SVI has five parameters for each of ${E.length} expiries, Heston five in total and Bates eight. ` +
+    `The last three rows fit to every other strike and score the strikes between them.`;
+  const M = D.models, names = ["heston", "bates", "heston_long", "bates_long"];
+  const P = [["Volatility today", m => pct(Math.sqrt(m.v0))], ["Long-run volatility", m => pct(Math.sqrt(m.theta))], ["Speed of return (κ)", m => m.kappa.toFixed(1)],
+    ["Volatility of variance (ξ)", m => m.xi.toFixed(2)], ["Price and variance correlation (ρ)", m => m.rho.toFixed(2)], ["Feller ratio", m => m.feller.toFixed(2)],
+    ["Jumps a year", m => m.jumps === undefined ? "–" : m.jumps.toFixed(1)], ["Average jump", m => m.jumps === undefined ? "–" : pct(m.jump_mean)], ["Spread of jumps", m => m.jumps === undefined ? "–" : pct(m.jump_vol)]];
+  fill($("params"), ["", "Heston", "Bates", "Heston, beyond 3 months", "Bates, beyond 3 months"], P.map(([l, f]) => [l, ...names.map(n => f(M[n]))]));
+  $("paramNote").textContent = "A Feller ratio below 1 means variance can hit zero, which is common when Heston is forced to match equity options. " +
+    (M.bates.jumps > 11.9 ? "Bates sits at the limit of 12 jumps a year: the fit would like jumps even smaller and more frequent." : "");
+}
+function arbitrage() {
+  const v = D.violations, cost = Math.max(...E.map(e => e.miss.svi - e.miss.free)), e = D.example, xs = e.strike;
+  $("arbVerdict").textContent = `Fitted without rules, SVI implies a negative probability somewhere in ${v.butterfly} of ${E.length} expiries, and ${v.calendar} of ${E.length - 1} neighboring ` +
+    `pairs cross. Between quoted strikes it happens in ${v.butterfly_quoted} expiries and ${v.calendar_quoted} pairs. The rest is where the curve runs on past the quotes, which matters as soon as someone prices ` +
+    `a strike out there. With the rules there are none, and no expiry's average miss grows by more than ${cost.toFixed(2)} volatility points.`;
+  legend($("densityLegend"), [["SVI, free of arbitrage", "--s1"], ["SVI without the rules", "--neg", "dash"]]);
+  const all = [...e.free, ...e.svi], low = Math.min(...all), pad = .05 * (Math.max(...all) - low);
+  chart("density", { x: [xs[0], xs.at(-1)], y: [low - pad, Math.max(...all) + pad], xs, xticks: strikeTicks(xs[0], xs.at(-1)), yformat: x => String(+x.toFixed(2)).replace("-", "−"),
+    under: (g, px) => svgNode(g, "rect", { x: px(e.quoted[0]), width: px(e.quoted[1]) - px(e.quoted[0]), y: 0, height: 300, fill: "var(--ink)", "fill-opacity": .06 }),
+    lines: [[e.free, "--neg", "dash"], [e.svi, "--s1"]],
+    tip: i => [`Strike ${whole(xs[i])}`, keyRow("--s1", e.svi[i].toFixed(3), "free of arbitrage"), keyRow("--neg", e.free[i].toFixed(3), "without the rules", "dash")] });
+  $("densityNote").textContent = `Durrleman's density factor on ${date(e.expiry)}, the worst case between half and twice the forward. Below zero, the curve gives that index level a negative probability. The shaded strikes are the quoted ones.`;
+}
+function cleaning() {
+  const c = D.cleaning;
+  fill($("cleaning"), ["Step", "Options left"], [["Listed", whole(c.listed)], ["Quoted with both a bid and an ask", whole(c.two_sided)],
+    ["Out of the money, at least 1% delta, best family for the date", whole(c.out_of_the_money)], ["In line with neighboring strikes", whole(c.consistent)]]);
+  $("clock").textContent = `The forward for each expiry comes from put-call parity, and so does the interest rate, ${pct(D.rate)}. Time is counted in trading days, 252 to a year: ` +
+    `on a calendar clock, options that live over a weekend or holiday look far less volatile than they are.`;
+}
+for (const [m, [label, color, style]] of Object.entries(MODELS)) {
+  const l = node("label"), box = node("input"); l.className = "check"; box.type = "checkbox"; box.checked = true; box.id = "on-" + m;
+  box.addEventListener("change", smile); l.append(box, swatch(color, style), label); $("toggles").append(l);
+}
+$("expiry").max = E.length - 1; $("expiry").value = Math.max(0, E.findIndex(e => e.days >= 7));
+$("intro").textContent = `${E.length} expiries from ${date(E[0].expiry)} to ${date(E.at(-1).expiry)}, quoted on ${date(D.time)} at ${D.time.slice(11, 16)} New York time with the index at ${whole(D.spot)}.`;
+$("expiry").addEventListener("input", smile);
+$("scope").addEventListener("change", smile);
+$("sheetModel").addEventListener("change", sheet);
+$("smileTable").parentElement.parentElement.addEventListener("toggle", smile);
+const drawAll = () => { sheet(); smile(); skew(); arbitrage(); };
+let timer;
+addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(drawAll, 100); });
+dark.addEventListener("change", drawAll);
+scoreTables(); cleaning(); drawAll();
+</script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+name: Deploy dashboard
+
+on:
+  schedule:
+    - cron: "45 18 * * 1-5" # while US markets are open, all year round: quotes are best then
+  push:
+    branches: [main]
+    paths: ["src/**", "pyproject.toml", "uv.lock", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked --no-dev
+      # If today's quotes fail, the job fails and the previous page stays online. Only when there
+      # is no page yet is it built from the chain that ships with the package.
+      - name: Build
+        run: |
+          uv run --no-dev svisurface build --out site && exit 0
+          page="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          if curl --fail --silent --location --output /dev/null "$page"; then exit 1; fi
+          uv run --no-dev svisurface build --snapshot --out site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
