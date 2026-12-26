@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "svisurface"
+version = "1.0.0"
+description = "Arbitrage-free SVI volatility surface from a real option chain, compared with Heston and Bates"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scipy>=1.14",
+]
+
+[project.scripts]
+svisurface = "svisurface.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.15",
+    "pandas-stubs",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/svisurface"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+filterwarnings = ["error::RuntimeWarning"]
+
+[tool.coverage.run]
+source = ["svisurface"]
+branch = true
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "SIM", "PT", "RUF", "NPY", "PD"]
+
+[tool.mypy]
+packages = ["svisurface"]
+strict = true
+warn_return_any = false  # numpy ufuncs on pandas objects are typed as Any
+
+[[tool.mypy.overrides]]
+module = ["scipy.*"]
+ignore_missing_imports = true
